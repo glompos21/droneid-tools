@@ -10,7 +10,7 @@ droneid-go itself is not modified: it is included as a git submodule in
 ## Setup
 
 ```
-git clone --recurse-submodules <this repo> ~/droneid-tools
+git clone --recurse-submodules https://github.com/glompos21/droneid-tools.git
 # or, in an existing clone:
 git submodule update --init
 ```
