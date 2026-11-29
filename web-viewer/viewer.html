@@ -4,10 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>droneid viewer</title>
-<!-- Map. Without internet these fail to load and the page falls back to a plain grid plot. -->
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+<!-- Map. Leaflet and the map tiles come through csv_viewer.py, which saves them on disk, so
+     areas seen once also work offline. If Leaflet was never cached the page falls back to a plain grid. -->
+<link rel="stylesheet" href="/vendor/leaflet.css"
       integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+<script src="/vendor/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <style>
   :root { --bg:#0f1216; --panel:#161a20; --line:#28303a; --text:#e6e9ee; --dim:#8a94a3; --sel:#1d2a3a; }
@@ -102,7 +103,7 @@ function dist([la1, lo1], [la2, lo2]) {  // metres, haversine
 // ---- map: Leaflet + OpenStreetMap when online ----
 function leafletView(el) {
   const map = L.map(el, { preferCanvas: true }).setView([0, 0], 2);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  L.tileLayer('/tiles/{z}/{x}/{y}.png',
     { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
   const layer = L.layerGroup().addTo(map);
   let fitted = false;

@@ -28,10 +28,13 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from map_cache import MapCache
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRACK_MAX = 2000  # track points kept per drone
 RECENT_MAX = 20   # raw messages kept per drone for the detail view
 _NUM = re.compile(r"[-+]?\d+(?:\.\d+)?")
+_TILE = re.compile(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png")
 
 
 def num(v):
@@ -222,7 +225,7 @@ class Store:
             }
 
 
-def make_handler(store):
+def make_handler(store, maps):
     page = os.path.join(HERE, "viewer.html")
 
     class Handler(BaseHTTPRequestHandler):
@@ -235,16 +238,33 @@ def make_handler(store):
                 store.refresh()
                 body = dict(store.snapshot(), now=time.time())
                 self._send(200, "application/json", json.dumps(body).encode())
+            elif _TILE.fullmatch(path):
+                body = maps.tile(*map(int, _TILE.fullmatch(path).groups()))
+                if body is None:
+                    self._send(404, "text/plain", b"tile not cached and not reachable")
+                else:
+                    self._send(200, "image/png", body, "public, max-age=86400")
+            elif path.startswith("/vendor/"):
+                found = maps.vendor(path[len("/vendor/"):])
+                if found is None:
+                    self._send(404, "text/plain", b"not cached and not reachable")
+                else:
+                    self._send(200, found[1], found[0], "public, max-age=86400")
             else:
                 self._send(404, "text/plain", b"not found")
 
-        def _send(self, code, ctype, body):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+        def _send(self, code, ctype, body, cache="no-store"):
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", cache)
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                # Browser gave up on the request, e.g. Leaflet cancels tiles
+                # that scroll out of view while panning/zooming. Not an error.
+                self.close_connection = True
 
         def log_message(self, *args):  # keep the terminal quiet
             pass
@@ -259,11 +279,13 @@ def main():
     ap.add_argument("--host", default="127.0.0.1",
                     help="bind address; 0.0.0.0 lets other machines connect (no auth)")
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--map-cache", default=os.path.join(HERE, "map-cache"),
+                    help="directory where map tiles and Leaflet are saved for offline use")
     args = ap.parse_args()
 
     store = Store(args.csv)
     store.refresh()
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(store))
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(store, MapCache(args.map_cache)))
     print(f"[csv_viewer] {args.csv}: {store.rows} rows, {len(store.drones)} drones"
           f" -> http://{args.host}:{args.port}/  (Ctrl+C to stop)", flush=True)
     try:

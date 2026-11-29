@@ -9,3 +9,6 @@ zmq-version-shim/*.so
 # Python
 __pycache__/
 .pytest_cache/
+
+# Map tiles + Leaflet saved by csv_viewer.py for offline use
+web-viewer/map-cache/

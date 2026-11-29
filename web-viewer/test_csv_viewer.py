@@ -139,3 +139,90 @@ def test_bad_rows_are_skipped(tmp_path):
     s = Store(str(f))
     s.refresh()
     assert s.rows == 3 and s.drones == {}
+
+
+# ---- map cache ----
+
+import base64
+import hashlib
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import map_cache
+from csv_viewer import make_handler
+from map_cache import MapCache
+
+PNG = map_cache.PNG_MAGIC + b"tile"
+
+
+class FakeNet:
+    def __init__(self, files=None):
+        self.files, self.calls = files or {}, []
+
+    def __call__(self, url):
+        self.calls.append(url)
+        return self.files.get(url)
+
+
+def test_tile_fetched_once_then_served_from_disk(tmp_path):
+    net = FakeNet({"https://tile.openstreetmap.org/3/4/5.png": PNG})
+    assert MapCache(str(tmp_path), net).tile(3, 4, 5) == PNG
+    assert (tmp_path / "tiles/3/4/5.png").read_bytes() == PNG
+
+    offline = FakeNet()  # new instance (restart), no internet
+    assert MapCache(str(tmp_path), offline).tile(3, 4, 5) == PNG
+    assert offline.calls == []
+    assert not list(tmp_path.rglob("*.part"))
+
+
+@pytest.mark.parametrize("z, x, y", [(3, 8, 0), (3, 0, -1), (20, 0, 0), (-1, 0, 0)])
+def test_tile_out_of_range_not_fetched(tmp_path, z, x, y):
+    net = FakeNet()
+    assert MapCache(str(tmp_path), net).tile(z, x, y) is None
+    assert net.calls == []
+
+
+def test_tile_rejects_non_png_and_failures(tmp_path):
+    url = "https://tile.openstreetmap.org/1/0/0.png"
+    assert MapCache(str(tmp_path), FakeNet({url: b"<html>blocked</html>"})).tile(1, 0, 0) is None
+    assert MapCache(str(tmp_path), FakeNet()).tile(1, 0, 0) is None
+    assert not (tmp_path / "tiles").exists()
+
+
+def test_vendor_checks_pinned_hash(tmp_path, monkeypatch):
+    body = b"console.log('leaflet')"
+    sri = base64.b64encode(hashlib.sha256(body).digest()).decode()
+    url, ctype, _ = map_cache.VENDOR["leaflet.js"]
+    monkeypatch.setitem(map_cache.VENDOR, "leaflet.js", (url, ctype, sri))
+
+    assert MapCache(str(tmp_path), FakeNet({url: b"tampered"})).vendor("leaflet.js") is None
+    assert MapCache(str(tmp_path), FakeNet({url: body})).vendor("leaflet.js") == (body, ctype)
+    assert MapCache(str(tmp_path), FakeNet()).vendor("leaflet.js") == (body, ctype)  # from disk
+    assert MapCache(str(tmp_path), FakeNet()).vendor("../../etc/passwd") is None
+
+
+def test_http_endpoints(tmp_path):
+    net = FakeNet({"https://tile.openstreetmap.org/2/1/1.png": PNG})
+    store = Store(str(tmp_path / "none.csv"))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(store, MapCache(str(tmp_path), net)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+
+    def get(path):
+        try:
+            with urllib.request.urlopen(base + path) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    try:
+        assert get("/tiles/2/1/1.png") == (200, PNG)
+        assert get("/tiles/2/9/9.png")[0] == 404       # outside the grid
+        assert get("/tiles/2/1/2.png")[0] == 404       # upstream has nothing
+        assert get("/tiles/2/1/1.png.evil")[0] == 404
+        assert get("/vendor/other.js")[0] == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
